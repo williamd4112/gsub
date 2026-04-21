@@ -1,225 +1,173 @@
-# PyTorch Training Examples
+# MNIST Training Example with gpuq
 
-Complete examples of training PyTorch models on gpuq.
+This example demonstrates training a simple CNN on MNIST with GPU acceleration and real-time checkpoint uploads to GCS for spot instance resilience.
 
----
-
-## 🚀 Quick Start (10 Minutes)
+## Quick Start (Basic PyTorch Image)
 
 ```bash
-# Before running examples, setup gpuq from root directory:
-cd ..
-pip install -e .
-gpuq init
+# From the examples directory
+cd gpuq/examples
 
-# Then run examples
+# Train with GPU (checkpoints saved to /checkpoints)
+gpuq submit --gpu 1 --image pytorch/pytorch:2.1.0-cuda12.1-cudnn8-devel -- python train_mnist.py
 ```
 
----
+**Note:** The basic PyTorch image doesn't have `google-cloud-storage`, so during-training GCS uploads will show warnings but checkpoints ARE still uploaded at the end by the VM entrypoint script.
 
-## 📋 Choose Your Path
+## With Real-Time GCS Uploads (Recommended for Spot Instances)
 
-### Path 1: Super Fast (10 min) ⚡
-**For**: "Just get it running NOW"
+For true during-training checkpoint uploads (critical for spot instance preemption resilience), build a custom Docker image with GCS support:
 
-Read: **QUICKSTART.md**
-```bash
-1. bash setup.sh
-2. Copy training script
-3. Submit with GPU
-4. Download results
-```
-
-### Path 2: Learn Everything (30 min) 📚
-**For**: "I want to understand it all"
-
-Read: **pytorch_tutorial.md**
-- Complete step-by-step
-- Explanations and tips
-- Expected output
-- Troubleshooting
-
----
-
-## 📁 Files in This Directory
-
-| File | Purpose |
-|------|---------|
-| **QUICKSTART.md** | 10-minute super fast tutorial |
-| **pytorch_tutorial.md** | Complete detailed guide |
-| **train_mnist.py** | Ready-to-run training script |
-| **Dockerfile.pytorch** | Custom Docker image template |
-| **requirements.txt** | Python package list |
-| **README.md** | You are here |
-
----
-
-## 🎯 What's in Each File
-
-### train_mnist.py
-**A complete, self-contained PyTorch training script**
-
-Features:
-- Downloads MNIST automatically
-- Defines simple CNN model
-- Trains for 3 epochs
-- Saves checkpoints to `/checkpoints` (GCS mounted)
-- Outputs progress and accuracy
-- Runs in ~3 min on Tesla T4 GPU
-
-Usage:
-```bash
-# Local CPU testing
-python train_mnist.py
-
-# On gpuq with GPU
-gpuq submit --gpu 1 -- python train_mnist.py
-
-# With custom parameters
-gpuq submit --gpu 1 -- python train_mnist.py --epochs 5 --batch-size 64
-```
-
-### Dockerfile.pytorch
-**Custom Docker image with PyTorch + extras**
-
-Use if you want packages pre-installed:
-```bash
-# Build
-docker build -t gcr.io/YOUR_PROJECT/pytorch-mnist:v1 -f Dockerfile.pytorch .
-
-# Push
-gcloud auth configure-docker
-docker push gcr.io/YOUR_PROJECT/pytorch-mnist:v1
-
-# Use
-gpuq submit --image gcr.io/YOUR_PROJECT/pytorch-mnist:v1 -- python train_mnist.py
-```
-
----
-
-## 💡 Typical Workflow
+### Step 1: Build the image
 
 ```bash
-# 1. Run example from gpuq root
-cd ..
-bash setup.sh
-cp examples/train_mnist.py .
+# From the examples directory
+cd gpuq/examples
 
-# 2. Test locally (optional)
-python train_mnist.py
-
-# 3. Submit to GCP with GPU
-gpuq submit --gpu 1 -- python train_mnist.py
-
-# 4. Monitor live
-gpuq logs -f job-id
-
-# 5. Download results
-gsutil cp gs://bucket/checkpoints/job-id/* .
-
-# 6. Use trained model
-python -c "
-import torch
-from train_mnist import SimpleCNN
-model = SimpleCNN()
-model.load_state_dict(torch.load('epoch_3.pt'))
-print('Ready!')
-"
+docker build -f Dockerfile.mnist -t YOUR_REPO/pytorch-mnist-gcs:latest .
+docker push YOUR_REPO/pytorch-mnist-gcs:latest
 ```
 
----
+Alternatively, use Google Cloud Build:
 
-## 🎓 Learning Path
-
-1. **Start here**: `QUICKSTART.md` (10 min)
-2. **Want more detail?**: `pytorch_tutorial.md` (30 min)
-3. **Want to modify?**: Edit `train_mnist.py`
-4. **Want custom image?**: Use `Dockerfile.pytorch`
-
----
-
-## 🚀 Customization
-
-### Different GPU
 ```bash
-gpuq submit --gpu 1 --gpu-type nvidia-tesla-v100 -- python train_mnist.py
+gcloud builds submit . \
+  --config=cloudbuild.yaml \
+  --substitutions=_IMAGE_NAME=pytorch-mnist-gcs
 ```
 
-### Different hyperparameters
+### Step 2: Train with the custom image
+
 ```bash
-gpuq submit --gpu 1 -- python train_mnist.py --lr 0.01 --epochs 10
+gpuq submit --gpu 1 --image YOUR_REPO/pytorch-mnist-gcs:latest -- python train_mnist.py --epochs 3
 ```
 
-### Your own code
+The training will now upload checkpoints to GCS during training:
+- `checkpoint_epoch_1.pt` after epoch 1
+- `checkpoint_epoch_2.pt` after epoch 2
+- etc.
+
+You can monitor checkpoints appearing in real-time:
+
 ```bash
-# Copy example as template
-cp train_mnist.py my_train.py
-
-# Modify for your data/model
-nano my_train.py
-
-# Run it
-gpuq submit --gpu 1 -- python my_train.py
+watch -n 5 gsutil ls gs://YOUR_BUCKET/checkpoints/job-*/
 ```
 
-### Hyperparameter sweep
+### Step 3: Resume from checkpoint (if preempted)
+
+```python
+# In your training script
+checkpoint = torch.load("/checkpoints/checkpoint_epoch_2.pt")
+model.load_state_dict(checkpoint["model_state_dict"])
+# Resume from epoch 2...
+```
+
+## Parameters
+
 ```bash
-for lr in 0.001 0.01 0.1; do
-  gpuq submit --gpu 1 -- python train_mnist.py --lr $lr
-done
-gpuq list --all  # Monitor all jobs
+gpuq submit --gpu 1 -- python train_mnist.py \
+  --epochs 5 \
+  --batch-size 64 \
+  --lr 0.001 \
+  --seed 42
 ```
 
----
+## Files
 
-## 📊 Expected Results
+- `train_mnist.py` — Training script with real-time GCS upload support
+- `Dockerfile.mnist` — Custom image with `google-cloud-storage` installed
+- `requirements-training.txt` — Python dependencies
 
-After training:
-- **Epoch 1**: ~97% accuracy
-- **Epoch 2**: ~98% accuracy
-- **Epoch 3**: ~98.5% accuracy
-- **Time**: ~3 minutes on T4 GPU
-- **Cost**: ~$0.01
-- **Checkpoint**: ~1.2 MB
+## Architecture
 
----
+```
+Local Machine          GCP VM                          GCS
+─────────────────────────────────────────────────────────────────
+gpuq submit
+  │                    boot + install deps
+  │                    ↓
+  ├─ rsync code  ───→  /workspace/
+  │                    ↓
+  │                    python train_mnist.py
+  │                    ├─ epoch 1: save checkpoint ──→ gs://bucket/checkpoints/job-id/
+  │                    ├─ epoch 2: save checkpoint ──→ gs://bucket/checkpoints/job-id/
+  │                    └─ epoch 3: save checkpoint ──→ gs://bucket/checkpoints/job-id/
+  │                    ↓
+  │                    exit(0)
+  │                    ↓
+  │                    gsutil upload remaining logs
+  │                    ↓
+  │                    self-delete VM
+  │
+  └─ done
+```
 
-## 🆘 Troubleshooting
+## Spot Instance Preemption Resilience
 
-### "Job stuck in STARTING"
-VM takes up to 2 min to boot. Wait longer.
+If your spot instance is preempted during training:
 
-### "CUDA out of memory"
-Reduce batch size:
+1. ✅ All checkpoints up to that point are already in GCS
+2. ✅ You can check which epoch completed: `gsutil ls gs://bucket/checkpoints/job-id/`
+3. ✅ Resume from the latest checkpoint in a new training job
+
 ```bash
-gpuq submit --gpu 1 -- python train_mnist.py --batch-size 32
+# In your training script
+latest_checkpoint = "checkpoint_epoch_2.pt"  # Determine from GCS
+checkpoint = torch.load(f"/checkpoints/{latest_checkpoint}")
+model.load_state_dict(checkpoint["model_state_dict"])
+optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+start_epoch = checkpoint["epoch"] + 1
 ```
 
-### "Docker pull timeout"
-Use smaller/faster image:
+## Monitoring
+
+### View checkpoints as training progresses
+
 ```bash
-# Use runtime instead of devel
-gpuq submit --image pytorch/pytorch:2.1.0-cuda12.1-cudnn8-runtime -- python train_mnist.py
+watch -n 5 'gsutil ls -lh gs://gpuq-examples/checkpoints/job-*/; echo ""'
 ```
 
-### "Can't download checkpoint"
-Check job completed:
+### View training logs
+
 ```bash
-gpuq info job-id  # Status should be COMPLETED
+gpuq logs job-ID
 ```
 
-More help: See main `README.md` troubleshooting section.
+### View all job metadata
 
----
+```bash
+gpuq info job-ID
+```
 
-## 📚 Next Steps
+## Example Output
 
-- **Try QUICKSTART.md** — 10 min to first trained model
-- **Read pytorch_tutorial.md** — Full details and tips
-- **Modify train_mnist.py** — Use with your own data
-- **Read main README.md** — Full gpuq documentation
-- **Read CLAUDE.md** — Development guide
+```
+Epoch 1/3 (8.0s)
+  Train Loss: 0.2392 | Train Acc: 92.72%
+  Val Loss:   0.0397 | Val Acc:   98.64%
+  ✓ Checkpoint saved: /checkpoints/checkpoint_epoch_1.pt
+  ✓ Best model updated: /checkpoints/best_model.pt
 
----
+Epoch 2/3 (7.4s)
+  Train Loss: 0.0753 | Train Acc: 97.84%
+  Val Loss:   0.0314 | Val Acc:   98.91%
+  ✓ Checkpoint saved: /checkpoints/checkpoint_epoch_2.pt
+  ✓ Best model updated: /checkpoints/best_model.pt
 
-**Ready?** Start with: `QUICKSTART.md` 🚀
+Epoch 3/3 (7.2s)
+  Train Loss: 0.0553 | Train Acc: 98.44%
+  Val Loss:   0.0287 | Val Acc:   99.06%
+  ✓ Checkpoint saved: /checkpoints/checkpoint_epoch_3.pt
+  ✓ Best model updated: /checkpoints/best_model.pt
+
+[job-id] Training complete!
+       Total time: 24.4s
+       Best validation accuracy: 99.06%
+       Checkpoints saved to: /checkpoints
+```
+
+## Next Steps
+
+- Adapt `train_mnist.py` for your own dataset and model
+- Use the `upload_checkpoint_to_gcs()` function in your training scripts
+- Test with spot instances for production resilience
