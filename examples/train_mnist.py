@@ -5,6 +5,7 @@ Simple CNN training on MNIST using PyTorch.
 Demonstrates:
 - GPU usage (auto-detect CUDA)
 - Checkpoint saving to /checkpoints
+- Real-time checkpoint upload to GCS (resilience for spot instances)
 - Progress logging
 
 Usage:
@@ -16,6 +17,9 @@ Usage:
 
   # With parameters
   gpuq submit --gpu 1 -- python train_mnist.py --epochs 5 --batch-size 64
+
+  # On spot machines (checkpoints auto-uploaded to GCS during training)
+  gpuq submit --gpu 1 --use-spot -- python train_mnist.py
 """
 
 import os
@@ -27,6 +31,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 import time
+import subprocess
 
 
 class SimpleCNN(nn.Module):
@@ -100,6 +105,27 @@ def validate(model, device, val_loader, criterion):
     avg_loss = total_loss / len(val_loader)
     accuracy = 100 * correct / total
     return avg_loss, accuracy
+
+
+def upload_checkpoint_to_gcs(checkpoint_path, job_id):
+    """Upload checkpoint to GCS for spot instance preemption resilience.
+
+    Only uploads if running in gpuq environment (GPUQ_BUCKET env var set).
+    Runs in background to avoid blocking training.
+    """
+    bucket = os.environ.get("GPUQ_BUCKET")
+    if not bucket:
+        return  # Not running in gpuq, skip GCS upload
+
+    try:
+        gcs_path = f"gs://{bucket}/checkpoints/{job_id}/"
+        subprocess.Popen(
+            ["gsutil", "-q", "cp", checkpoint_path, gcs_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+    except Exception as e:
+        print(f"  ⚠ Warning: Could not upload to GCS: {e}", file=sys.stderr)
 
 
 def main():
@@ -200,6 +226,8 @@ def main():
             # Ensure file is readable by gcsfuse
             os.chmod(checkpoint_path, 0o644)
             print(f"  ✓ Checkpoint saved: {checkpoint_path}")
+            # Upload to GCS immediately (for spot instance resilience)
+            upload_checkpoint_to_gcs(checkpoint_path, job_id)
 
     # Summary
     total_time = time.time() - start_time
