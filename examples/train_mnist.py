@@ -210,10 +210,27 @@ def main():
         print(f"  Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2f}%")
         print(f"  Val Loss:   {val_loss:.4f} | Val Acc:   {val_acc:.2f}%")
 
-        # Save checkpoint if best
+        # Save checkpoint every epoch
+        checkpoint_path = os.path.join(checkpoint_dir, f"checkpoint_epoch_{epoch + 1}.pt")
+        torch.save({
+            "epoch": epoch,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "train_loss": train_loss,
+            "train_acc": train_acc,
+            "val_loss": val_loss,
+            "val_acc": val_acc,
+        }, checkpoint_path)
+        # Ensure file is readable by gcsfuse
+        os.chmod(checkpoint_path, 0o644)
+        print(f"  ✓ Checkpoint saved: {checkpoint_path}")
+        # Upload to GCS immediately (for spot instance resilience)
+        upload_checkpoint_to_gcs(checkpoint_path, job_id)
+
+        # Also track best model
         if val_acc > best_val_acc:
             best_val_acc = val_acc
-            checkpoint_path = os.path.join(checkpoint_dir, "best_model.pt")
+            best_checkpoint_path = os.path.join(checkpoint_dir, "best_model.pt")
             torch.save({
                 "epoch": epoch,
                 "model_state_dict": model.state_dict(),
@@ -222,12 +239,10 @@ def main():
                 "train_acc": train_acc,
                 "val_loss": val_loss,
                 "val_acc": val_acc,
-            }, checkpoint_path)
-            # Ensure file is readable by gcsfuse
-            os.chmod(checkpoint_path, 0o644)
-            print(f"  ✓ Checkpoint saved: {checkpoint_path}")
-            # Upload to GCS immediately (for spot instance resilience)
-            upload_checkpoint_to_gcs(checkpoint_path, job_id)
+            }, best_checkpoint_path)
+            os.chmod(best_checkpoint_path, 0o644)
+            print(f"  ✓ Best model updated: {best_checkpoint_path}")
+            upload_checkpoint_to_gcs(best_checkpoint_path, job_id)
 
     # Summary
     total_time = time.time() - start_time
