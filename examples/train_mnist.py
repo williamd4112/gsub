@@ -4,9 +4,17 @@ Simple CNN training on MNIST using PyTorch.
 
 Demonstrates:
 - GPU usage (auto-detect CUDA)
-- Checkpoint saving to /checkpoints
+- Checkpoint saving to /checkpoints (local and GCS)
 - Real-time checkpoint upload to GCS (resilience for spot instances)
 - Progress logging
+
+Dependencies:
+  - torch, torchvision (included in pytorch Docker image)
+  - google-cloud-storage (for GCS uploads)
+
+Build custom Docker image with all dependencies:
+  docker build -f Dockerfile.mnist -t myrepo/pytorch-gcs:latest .
+  docker push myrepo/pytorch-gcs:latest
 
 Usage:
   # Local testing (CPU)
@@ -14,6 +22,9 @@ Usage:
 
   # On gpuq (GPU)
   gpuq submit --gpu 1 -- python train_mnist.py
+
+  # With custom image that has GCS support
+  gpuq submit --gpu 1 --image myrepo/pytorch-gcs:latest -- python train_mnist.py
 
   # With parameters
   gpuq submit --gpu 1 -- python train_mnist.py --epochs 5 --batch-size 64
@@ -31,7 +42,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 import time
-import subprocess
+import threading
 
 
 class SimpleCNN(nn.Module):
@@ -111,21 +122,33 @@ def upload_checkpoint_to_gcs(checkpoint_path, job_id):
     """Upload checkpoint to GCS for spot instance preemption resilience.
 
     Only uploads if running in gpuq environment (GPUQ_BUCKET env var set).
-    Runs in background to avoid blocking training.
+    Runs in background thread to avoid blocking training.
     """
     bucket = os.environ.get("GPUQ_BUCKET")
     if not bucket:
         return  # Not running in gpuq, skip GCS upload
 
-    try:
-        gcs_path = f"gs://{bucket}/checkpoints/{job_id}/"
-        subprocess.Popen(
-            ["gsutil", "-q", "cp", checkpoint_path, gcs_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
-    except Exception as e:
-        print(f"  ⚠ Warning: Could not upload to GCS: {e}", file=sys.stderr)
+    def _upload():
+        try:
+            from google.cloud import storage
+
+            client = storage.Client()
+            bucket_obj = client.bucket(bucket)
+
+            # Extract filename from path
+            filename = os.path.basename(checkpoint_path)
+            blob = bucket_obj.blob(f"checkpoints/{job_id}/{filename}")
+
+            # Upload file
+            blob.upload_from_filename(checkpoint_path)
+        except ImportError:
+            print(f"  ⚠ Warning: google-cloud-storage not available for GCS upload", file=sys.stderr)
+        except Exception as e:
+            print(f"  ⚠ Warning: Could not upload to GCS: {e}", file=sys.stderr)
+
+    # Upload in background thread (non-blocking)
+    thread = threading.Thread(target=_upload, daemon=True)
+    thread.start()
 
 
 def main():
