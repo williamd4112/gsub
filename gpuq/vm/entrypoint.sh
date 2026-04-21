@@ -318,6 +318,12 @@ gsutil -q cp "${CONTAINER_LOG}" \
     "gs://${BUCKET}/jobs/${JOB_ID}/logs/container.log" || true
 upload_startup_log
 
+# Fix permissions on checkpoint files (Docker runs as root, may create files with restrictive perms)
+if [[ -d "${GCS_JOB_CHECKPOINT_DIR}" ]]; then
+    echo "[gpuq] Fixing permissions on checkpoint files..."
+    chmod -R 755 "${GCS_JOB_CHECKPOINT_DIR}" 2>/dev/null || true
+fi
+
 # Flush filesystem cache to ensure gcsfuse writes are persisted
 echo "[gpuq] Flushing filesystem cache..."
 sync

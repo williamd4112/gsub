@@ -197,6 +197,8 @@ def main():
                 "val_loss": val_loss,
                 "val_acc": val_acc,
             }, checkpoint_path)
+            # Ensure file is readable by gcsfuse
+            os.chmod(checkpoint_path, 0o644)
             print(f"  ✓ Checkpoint saved: {checkpoint_path}")
 
     # Summary
