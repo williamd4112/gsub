@@ -318,6 +318,11 @@ gsutil -q cp "${CONTAINER_LOG}" \
     "gs://${BUCKET}/jobs/${JOB_ID}/logs/container.log" || true
 upload_startup_log
 
+# Flush filesystem cache to ensure gcsfuse writes are persisted
+echo "[gpuq] Flushing filesystem cache..."
+sync
+sleep 3
+
 # ── 11. Update final status ────────────────────────────────────────────────
 export exit_code="${DOCKER_EXIT}"
 if [[ ${DOCKER_EXIT} -eq 0 ]]; then
