@@ -322,6 +322,12 @@ upload_startup_log
 if [[ -d "${GCS_JOB_CHECKPOINT_DIR}" ]]; then
     echo "[gpuq] Fixing permissions on checkpoint files..."
     chmod -R 755 "${GCS_JOB_CHECKPOINT_DIR}" 2>/dev/null || true
+
+    # Explicitly upload checkpoint files to GCS (gcsfuse may not flush in time)
+    echo "[gpuq] Uploading checkpoint files to GCS..."
+    find "${GCS_JOB_CHECKPOINT_DIR}" -type f | while read -r file; do
+        gsutil -q cp "${file}" "gs://${BUCKET}/checkpoints/${JOB_ID}/" 2>/dev/null || true
+    done
 fi
 
 # Flush filesystem cache to ensure gcsfuse writes are persisted
